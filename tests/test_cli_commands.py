@@ -38,6 +38,15 @@ def test_unknown_chat_exits_with_an_error(args, cli):
     assert "missing: unknown chat" in result.output
 
 
+def test_export_with_an_empty_chat_is_an_error(cli, tmp_path):
+    # when
+    result = cli(["export", "-o", str(tmp_path / "out"), "--chat", ""])
+
+    # then
+    assert result.exit_code == 1
+    assert not (tmp_path / "out").exists()
+
+
 def test_an_ambiguous_title_lists_the_peer_keys(cli):
     # when
     result = cli(["threads", "ls", "--chat", "Same"])
