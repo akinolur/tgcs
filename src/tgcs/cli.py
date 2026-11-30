@@ -9,7 +9,7 @@ from tgcs.app_config import (
     default_config_path,
     write_default_config,
 )
-from tgcs.commands import auth, chats, summarize, threads
+from tgcs.commands import auth, chats, data, summarize, threads
 from tgcs.commands._common import resolve_chat
 from tgcs.container import Container
 from tgcs.logging_setup import setup_logging
@@ -158,6 +158,7 @@ def create_app(make_container=Container) -> typer.Typer:
         ctx.call_on_close(ctx.obj.close)
 
     app.add_typer(root)
+    app.add_typer(data.app)
     return app
 
 
