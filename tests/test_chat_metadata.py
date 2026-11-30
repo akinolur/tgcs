@@ -1,4 +1,4 @@
-import json
+import os
 from types import SimpleNamespace
 
 import pytest
@@ -9,13 +9,18 @@ from tgcs.telegram.downloader import FolderNotFoundError, TelegramChatHistoryDow
 
 
 class FakeClient:
-    """Answers GetDialogFiltersRequest with the folders it was built with."""
+    """Answers GetDialogFiltersRequest with its folders and get_entity with
+    the entity of each input peer."""
 
-    def __init__(self, folders):
+    def __init__(self, folders, entities=None):
         self._folders = folders
+        self._entities = entities or []
 
     def __call__(self, request):
         return SimpleNamespace(filters=self._folders)
+
+    def get_entity(self, peer):
+        return next(entity for known, entity in self._entities if known == peer)
 
 
 def _folder(title, include_peers=(), pinned_peers=()):
@@ -29,18 +34,30 @@ def _folder(title, include_peers=(), pinned_peers=()):
     return folder
 
 
-def _known_group(path_manager, name):
-    path_manager.create_folders_if_not_exists(name)
-    with open(path_manager.group_metadata_path(name), "w") as f:
-        json.dump({"id": 1, "downloading_enabled": True}, f)
+def _downloader(tmp_path, client, store):
+    path_manager = FilePathManager(
+        base_path=str(tmp_path / "data"), chats_config_dir=str(tmp_path / "chats")
+    )
+    return TelegramChatHistoryDownloader(client, store, path_manager)
 
 
-def test_missing_folder_raises_and_keeps_downloading_enabled(tmp_path):
+def _channel(tg_id, title, username=None):
+    return types.Channel(
+        id=tg_id,
+        title=title,
+        photo=types.ChatPhotoEmpty(),
+        date=None,
+        access_hash=tg_id * 10,
+        username=username,
+    )
+
+
+def test_missing_folder_raises_and_keeps_downloading_enabled(
+    tmp_path, store, chat_factory
+):
     # given
-    path_manager = FilePathManager(base_path=str(tmp_path / "data"))
-    _known_group(path_manager, "group")
-    client = FakeClient([_folder("Other")])
-    downloader = TelegramChatHistoryDownloader(client, path_manager)
+    downloader = _downloader(tmp_path, FakeClient([_folder("Other")]), store)
+    chat = chat_factory()
 
     # when
     with pytest.raises(FolderNotFoundError) as ex:
@@ -48,27 +65,24 @@ def test_missing_folder_raises_and_keeps_downloading_enabled(tmp_path):
 
     # then
     assert "'Other'" in str(ex.value)
-    assert path_manager.is_downloading_enabled("group")
+    assert store.chat(chat.peer).downloading_enabled
 
 
-def test_empty_folder_does_not_disable_known_chats(tmp_path):
+def test_empty_folder_does_not_disable_known_chats(tmp_path, store, chat_factory):
     # given
-    path_manager = FilePathManager(base_path=str(tmp_path / "data"))
-    _known_group(path_manager, "group")
-    client = FakeClient([_folder("Chats")])
-    downloader = TelegramChatHistoryDownloader(client, path_manager)
+    downloader = _downloader(tmp_path, FakeClient([_folder("Chats")]), store)
+    chat = chat_factory()
 
     # when
     result = downloader.download_chat_metadata("Chats")
 
     # then
     assert result == {}
-    assert path_manager.is_downloading_enabled("group")
+    assert store.chat(chat.peer).downloading_enabled
 
 
-def test_folder_peers_join_pinned_and_included_without_duplicates(tmp_path):
+def test_folder_peers_join_pinned_and_included_without_duplicates(tmp_path, store):
     # given
-    path_manager = FilePathManager(base_path=str(tmp_path / "data"))
     pinned = types.InputPeerChannel(1, 10)
     user_with_same_id = types.InputPeerUser(1, 20)
     included = types.InputPeerChat(2)
@@ -86,7 +100,7 @@ def test_folder_peers_join_pinned_and_included_without_duplicates(tmp_path):
             )
         ]
     )
-    downloader = TelegramChatHistoryDownloader(client, path_manager)
+    downloader = _downloader(tmp_path, client, store)
 
     # when
     peers = downloader.get_chat_peers_from_folder("Chats")
@@ -95,82 +109,81 @@ def test_folder_peers_join_pinned_and_included_without_duplicates(tmp_path):
     assert peers == [pinned, user_with_same_id, included, types.InputPeerSelf()]
 
 
-def test_group_name_for_basic_chat_without_username_attribute(tmp_path):
-    # basic (non-super) groups are types.Chat, which has no `username`
-    # attribute at all - not even None - so it must not be accessed directly
+def test_update_saves_folder_chats_and_disables_the_others(
+    tmp_path, store, chat_factory
+):
     # given
-    path_manager = FilePathManager(base_path=str(tmp_path / "data"))
-    downloader = TelegramChatHistoryDownloader(FakeClient([]), path_manager)
-    chat = types.Chat(
-        id=1,
-        title="Our Group",
-        photo=None,
-        participants_count=2,
-        date=None,
-        version=1,
+    peer = types.InputPeerChannel(5, 50)
+    client = FakeClient(
+        [_folder("Chats", include_peers=[peer])],
+        [(peer, _channel(5, "Same title", username="five"))],
     )
+    downloader = _downloader(tmp_path, client, store)
+    old = chat_factory(tg_id=9, title="Same title")
+    store.set_summarization_enabled(old.peer, False)
 
     # when
-    group_name = downloader._get_group_name(chat)
+    result = downloader.download_chat_metadata("Chats")
 
     # then
-    assert group_name == "our_group"
+    assert result == {"channel5": True}
+    five = store.chat("channel5")
+    assert (five.username, five.link_prefix) == ("five", "https://t.me/five/")
+    assert five.downloading_enabled
+    old = store.chat(old.peer)
+    assert not old.downloading_enabled
+    assert not old.summarization_enabled
 
 
-def test_group_name_for_user_with_username(tmp_path):
+def test_update_creates_an_empty_requirements_file_once(tmp_path, store):
     # given
-    path_manager = FilePathManager(base_path=str(tmp_path / "data"))
-    downloader = TelegramChatHistoryDownloader(FakeClient([]), path_manager)
-    user = types.User(id=1, username="alice", first_name="Alice")
+    peer = types.InputPeerChannel(5, 50)
+    client = FakeClient(
+        [_folder("Chats", include_peers=[peer])], [(peer, _channel(5, "Five"))]
+    )
+    downloader = _downloader(tmp_path, client, store)
+    path = tmp_path / "chats" / "channel5.md"
 
     # when
-    group_name = downloader._get_group_name(user)
+    downloader.download_chat_metadata("Chats")
+    path.write_text("be short")
+    downloader.download_chat_metadata("Chats")
 
     # then
-    assert group_name == "alice"
+    assert path.read_text() == "be short"
+    assert oct(os.stat(tmp_path / "chats").st_mode)[-3:] == "700"
 
 
-def test_group_name_for_user_without_username_falls_back_to_full_name(tmp_path):
+def test_a_user_gets_a_user_peer_and_full_name(tmp_path, store):
     # given
-    path_manager = FilePathManager(base_path=str(tmp_path / "data"))
-    downloader = TelegramChatHistoryDownloader(FakeClient([]), path_manager)
-    user = types.User(id=1, first_name="Alice", last_name="Bobrova")
-
-    # when
-    group_name = downloader._get_group_name(user)
-
-    # then
-    assert group_name == "alice_bobrova"
-
-
-def test_save_chat_metadata_for_user_records_type_and_title(tmp_path):
-    # given
-    path_manager = FilePathManager(base_path=str(tmp_path / "data"))
-    downloader = TelegramChatHistoryDownloader(FakeClient([]), path_manager)
+    peer = types.InputPeerUser(1, 42)
     user = types.User(id=1, access_hash=42, first_name="Alice", last_name="Bobrova")
+    client = FakeClient([_folder("Chats", include_peers=[peer])], [(peer, user)])
+    downloader = _downloader(tmp_path, client, store)
 
     # when
-    downloader._save_chat_metadata("alice_bobrova", user, enable_downloading=True)
+    downloader.download_chat_metadata("Chats")
 
     # then
-    with open(path_manager.group_metadata_path("alice_bobrova")) as f:
-        metadata = json.load(f)
-    assert metadata["type"] == "User"
-    assert metadata["title"] == "Alice Bobrova"
-
-
-@pytest.mark.parametrize("title", ["../../etc", "a/../../b", ".."])
-def test_group_name_from_title_stays_inside_the_data_dir(tmp_path, title):
-    # given
-    path_manager = FilePathManager(base_path=str(tmp_path / "data"))
-    downloader = TelegramChatHistoryDownloader(FakeClient([]), path_manager)
-    chat = types.Chat(
-        id=7, title=title, photo=None, participants_count=2, date=None, version=1
+    saved = store.chat("user1")
+    assert (saved.title, saved.name) == (
+        "Alice Bobrova",
+        "alice_bobrova",
     )
 
+
+def test_a_basic_group_has_no_username_attribute(tmp_path, store):
+    # given
+    peer = types.InputPeerChat(3)
+    chat = types.Chat(
+        id=3, title="Our Group", photo=None, participants_count=2, date=None, version=1
+    )
+    client = FakeClient([_folder("Chats", include_peers=[peer])], [(peer, chat)])
+    downloader = _downloader(tmp_path, client, store)
+
     # when
-    group_name = downloader._get_group_name(chat)
+    downloader.download_chat_metadata("Chats")
 
     # then
-    assert "/" not in group_name
-    assert group_name not in ("", ".", "..")
+    saved = store.chat("chat3")
+    assert (saved.username, saved.name) == (None, "our_group")

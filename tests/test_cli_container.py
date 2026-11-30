@@ -5,8 +5,8 @@ from tgcs.cli import create_app
 
 
 class FakeContainer:
-    def __init__(self, path_manager) -> None:
-        self.path_manager = path_manager
+    def __init__(self, store) -> None:
+        self.store = store
         self.close_calls = 0
 
     def close(self) -> None:
@@ -28,13 +28,9 @@ def test_config_path_is_passed_to_container(tmp_path):
     assert (tmp_path / "data").is_dir()
 
 
-def test_container_is_closed_after_a_command():
+def test_container_is_closed_after_a_command(store):
     # given
-    class EmptyPathManager:
-        def all_groups_list(self):
-            return []
-
-    container = FakeContainer(EmptyPathManager())
+    container = FakeContainer(store)
 
     # when
     result = CliRunner().invoke(create_app(lambda _: container), ["chats", "ls"])
@@ -46,11 +42,11 @@ def test_container_is_closed_after_a_command():
 
 def test_container_is_closed_after_cli_error():
     # given
-    class FailingPathManager:
-        def all_groups_list(self):
+    class FailingStore:
+        def chats(self):
             raise RuntimeError("command failed")
 
-    container = FakeContainer(FailingPathManager())
+    container = FakeContainer(FailingStore())
 
     # when
     result = CliRunner().invoke(create_app(lambda _: container), ["chats", "ls"])

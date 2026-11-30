@@ -8,10 +8,12 @@ from typing import Any
 from tgcs.app_config import (
     PACKAGE_NAME,
     AppConfig,
+    default_chats_config_dir,
     default_prompts_dir,
     load_config,
 )
 from tgcs.paths import FilePathManager
+from tgcs.store import Store, connect
 
 
 def _require(value: Any, missing: str, config_path: Path) -> None:
@@ -45,6 +47,15 @@ def new_llm_client(api_key: str, base_url: str | None) -> Any:
         max_retries=LLM_MAX_RETRIES,
         timeout=Timeout(LLM_TIMEOUT, connect=LLM_CONNECT_TIMEOUT),
     )
+
+
+@contextmanager
+def open_store(path_manager: FilePathManager) -> Generator[Store]:
+    store = Store(connect(path_manager.db_path()))
+    try:
+        yield store
+    finally:
+        store.close()
 
 
 @contextmanager
@@ -143,8 +154,12 @@ class Container:
         return FilePathManager(
             base_path=str(self.cfg.data_dir),
             prompt_dir=str(default_prompts_dir()),
-            default_layout=self.cfg.layout,
+            chats_config_dir=str(default_chats_config_dir()),
         )
+
+    @cached_property
+    def store(self) -> Store:
+        return self._exit_stack.enter_context(open_store(self.path_manager))
 
     @cached_property
     def user_client(self) -> Any:
