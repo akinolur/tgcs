@@ -1,7 +1,8 @@
 # Summarization
 
 Optional. Needs extra dependencies: `uv tool install --editable ".[summary]"`.
-Works only for `daily` layout chats with `summarization_enabled: true`.
+Works for chats with `SUMMARY` true in `tgcs chats ls` (change it with `tgcs chats set CHAT --summary/--no-summary`).
+A day gets a summary when the chat has a message on a later day. After a quiet period, the last day waits for the next message. Each day gets one summary; later messages do not change it.
 
 Config:
 ```toml
@@ -19,15 +20,16 @@ url = "https://api.groq.com/openai/v1" # any OpenAI-compatible endpoint
 ```
 
 Prompt: `~/.config/tgcs/prompts/summary.toml` (created by `tgcs init`).
+Extra rules per chat: `~/.config/tgcs/chats/{peer}.md`.
 
 ```bash
 tgcs summarize --all # summarize all enabled chats
 tgcs summarize --all --tg # + send Telegram notifications
-tgcs summarize --chat CHAT_NAME # single chat
+tgcs summarize --chat CHAT # single chat
 tgcs summarize --all --days 3 # last 3 days only
 tgcs summarize preview # render template with sample data
 tgcs notification --all # send saved summaries
-tgcs notification --chat CHAT_NAME --days 3
+tgcs notification --chat CHAT --days 3
 ```
 
 Daily cron with summaries:
@@ -49,7 +51,7 @@ Variables:
 
 ## Presenting thread summaries
 
-When showing thread data to the user (from `threads ls`, `summary.md`, or any other source), always format it as markdown in the default template style:
+When showing thread data to the user (from `threads ls`, `tgcs summaries`, or any other source), always format it as markdown in the default template style:
 
 ```
 #group_name
@@ -59,7 +61,7 @@ Date: YYYY-MM-DD
 - Another thread ([M](https://t.me/group/ROOT_ID2/))
 ```
 
-- **Thread name**: use the name from `summary.md`. If `summary.md` is not available, ask the user to run `tgcs summarize --chat CHAT_NAME` first.
+- **Thread name**: use the name from `tgcs summaries --chat CHAT --date YYYY-MM-DD`. If there is no summary, ask the user to run `tgcs summarize --chat CHAT` first.
 - **N**: message count (MESSAGES column from `threads ls`).
 - **Link**: URL from `threads ls`, points to the first message in the thread.
 - For multiple dates: repeat the header block for each date.

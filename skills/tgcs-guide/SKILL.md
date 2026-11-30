@@ -35,7 +35,6 @@ api_hash = "abc123..."
 
 [settings]
 # previous_days = 0 # default download window: 0 = yesterday and today
-# layout = "daily" # default history layout: "daily" or "single"
 ```
 
 The `[telegram_bot]` and `[llm]` sections and `summary_template` are for summarization only, see [references/summarization.md](references/summarization.md).
@@ -54,38 +53,43 @@ tgcs auth login # QR-code login
 tgcs auth status # show the session status
 ```
 
+### Chat reference (`CHAT`)
+
+Every `--chat` option and `chats download CHAT` take one of:
+- the peer key from `tgcs chats ls`: `channel123`, `chat123` or `user123` (always unique)
+- `@username` (or the bare username)
+- the exact title
+
+If a title fits more than one chat, the command stops and lists the peer keys. Use a peer key.
+
 ### `tgcs chats`
 
 ```bash
-tgcs chats ls # list chats with status, last message, msg counts
+tgcs chats ls # peer, username, flags, last message, msg count, title
 tgcs chats ls --format json
 tgcs chats update # fetch chat metadata from the Telegram folder
-tgcs chats download CHAT_NAME # download history for one chat
-tgcs chats download --all # download all enabled chats
+tgcs chats download CHAT # download history for one chat
+tgcs chats download --all # download all chats with downloading enabled
 tgcs chats download --all --days 7 # override settings.previous_days
-tgcs chats layout --chat CHAT_NAME # show current layout (daily/single)
-tgcs chats layout --chat CHAT_NAME single # switch to single-file layout
+tgcs chats set CHAT --no-summary # leave it out of summarize --all (--summary to undo)
 ```
 
 `chats download` exits with code 1 if one or more chats fail.
+`DOWNLOAD` is set by `chats update` from the Telegram folder. `SUMMARY` is set only by `chats set`.
 
 ### `tgcs threads`
 
 ```bash
-# List threads (most recent date by default)
-tgcs threads ls --chat CHAT_NAME
-tgcs threads ls --chat CHAT_NAME --date YYYY-MM-DD
-tgcs threads ls --chat CHAT_NAME --from YYYY-MM-DD --to YYYY-MM-DD
-tgcs threads ls --chat CHAT_NAME --days N
-tgcs threads ls --chat CHAT_NAME --days 3 --min-msgs 10 # filter (default: 4)
-tgcs threads ls --chat CHAT_NAME --sort count # sort by msg count
+# List threads (newest day by default)
+tgcs threads ls --chat CHAT
+tgcs threads ls --chat CHAT --date YYYY-MM-DD
+tgcs threads ls --chat CHAT --from YYYY-MM-DD --to YYYY-MM-DD
+tgcs threads ls --chat CHAT --days N
+tgcs threads ls --chat CHAT --days 3 --min-msgs 10 # filter (default: 4)
+tgcs threads ls --chat CHAT --sort count # sort by msg count
 
 # Show all messages in a thread (spans date boundaries)
-tgcs threads show --chat CHAT_NAME ROOT_ID
-
-# Export threads to individual JSONL files
-tgcs threads dump --chat CHAT_NAME
-tgcs threads dump --chat CHAT_NAME --min-msgs 10 --force
+tgcs threads show --chat CHAT ROOT_ID
 ```
 
 Output of `threads ls`:
@@ -101,63 +105,57 @@ Output of `threads show`:
 [629943] other_user: Reply text here
 ```
 
+### Read messages and summaries
+
+```bash
+tgcs messages --chat CHAT # newest day, JSONL
+tgcs messages --chat CHAT --days 7 --format md # last 7 days, one line per message
+tgcs messages --chat CHAT --from YYYY-MM-DD --to YYYY-MM-DD
+tgcs messages --chat CHAT --grep "keyword" # search all days (case-insensitive)
+tgcs messages --chat CHAT --grep "keyword" --days 30 # search the last 30 days
+tgcs summaries --chat CHAT # newest saved summary
+tgcs summaries --chat CHAT --days 7
+```
+
+`--date`, `--from/--to` and `--days` are mutually exclusive. Days are UTC dates.
+
+### Files, backup, schema
+
+```bash
+tgcs export --out DIR # all chats
+tgcs export --out DIR --chat CHAT --from YYYY-MM-DD --to YYYY-MM-DD
+tgcs export --out DIR --chat CHAT --split none # one history.jsonl
+tgcs export --out DIR --chat CHAT --threads 4 # also threads with 4+ messages
+tgcs backup FILE.db # consistent copy of the database
+tgcs schema # SQL schema
+tgcs migrate # one time: copy 0.0.x chat folders into the database
+```
+
+Export writes `{name}-{peer}/history/{YYYY-MM-DD}.jsonl`, `summaries/{YYYY-MM-DD}.md` and `threads/{YYYY-MM-DD}-{root_id}.jsonl`. tgcs never reads these files back, so a changed export file changes nothing.
+
 ---
 
-## Data Directory Layout
+## Data
 
 Base: `~/.local/share/tgcs/` - change it with `data_dir` in the config.
 
 ```
+tgcs.db # all chat data (SQLite, WAL mode)
 user.session # Telegram user session
 bot.session # Telegram bot session (notifications)
-.metadata.lock
-{chat_name}/ # one folder per chat
 ```
 
-Each chat uses one of two layouts: `metadata.json` `layout` key, else
-`[settings] layout` in the config; default `daily`. Check or change it with
-`tgcs chats layout --chat CHAT_NAME`.
+Per-chat LLM rules: `~/.config/tgcs/chats/{peer}.md` (`chats update` makes an empty file).
 
-### `daily` layout (default)
+Do not open `tgcs.db` for writing. Use the commands above.
 
-Splits the history into one folder per date. Use for active chats.
+### Tables
 
-```
-{chat_name}/
-  metadata.json # id, title, username, link_prefix, downloading_enabled, summarization_enabled, layout
-  additional_requirements.md # optional custom prompt for the LLM
-  history/
-    raw_chat_history.jsonl # full raw download, all dates
-    {YYYY-MM-DD}/
-      history.jsonl # one JSON message per line
-      summary.md # final markdown summary
-      thread_names_raw.txt # raw LLM response (resumable cache)
-      processing.lock # lock while processing
-      notified # marker: summary sent to Telegram
-  threads/
-    {YYYY-MM-DD}-{root_id}.jsonl # exported by threads dump
-```
+- `chats` - one row per chat. `peer` (key), `kind` (user/chat/channel), `tg_id`, `access_hash`, `title`, `username`, `link_prefix` (base of message links), `downloading_enabled`, `summarization_enabled`
+- `messages` - key (`peer`, `id`). `date` (ISO, UTC; the day is `substr(date, 1, 10)`), `from_id` (stable sender id), `from_username` (can be empty or change), `reply_to`, `text`, `data` (full message JSON)
+- `day_summaries` - only after the first summary. Key (`peer`, `day`). `summary`, `notified_at`
 
-### `single` layout
-
-For low-traffic chats (e.g. private 1-1 chats), where per-day folders would
-each hold a message or two. The whole chat stays in one raw file. Summarization
-skips `single` chats.
-
-```
-{chat_name}/
-  metadata.json
-  history/
-    raw_chat_history.jsonl # entire chat history, never split
-  threads/
-    all-{root_id}.jsonl # exported by threads dump
-```
-
-Switching back to `daily` (`tgcs chats layout --chat NAME daily`) rebuilds
-every date folder from the raw file. Switching `daily` -> `single` does not
-delete existing date folders.
-
-### Message format (`history.jsonl`, `raw_chat_history.jsonl`)
+### Message format (`data` column, `tgcs messages`, export files)
 
 Field names mostly follow the [Telegram Desktop export
 format](https://core.telegram.org/import-export).
@@ -168,62 +166,35 @@ format](https://core.telegram.org/import-export).
  "reply_to_message_id": 629899, "reactions": {"👍": 3}}
 ```
 
-### Chat metadata (`metadata.json`)
-
-```json
-{"id": 1358715993, "title": "Group Title", "username": "group_username",
- "link_prefix": "https://t.me/group_username/", "access_hash": 4659813876910449785,
- "downloading_enabled": true, "summarization_enabled": true, "layout": "daily"}
-```
-
-- `downloading_enabled` - managed by `tgcs chats update` from Telegram folder membership
-- `summarization_enabled` - user-owned, never changed by `chats update`
-- `layout` - `daily` or `single`
-
 ---
 
 ## Answering questions about chat content
 
-Data is usually **already downloaded**. Answer by grepping local files, not by running `chats download` (slow, can hit a DB lock).
+Data is usually **already downloaded**. Answer from the local data, not by running `chats download` (slow, and Telegram can limit requests).
 
 **1. Check freshness first.** `tgcs chats ls` shows a `LAST MESSAGE` column per chat:
 
 ```
-NAME                         STATUS    LAST MESSAGE      MESSAGES
-example_group                 enabled   2026-05-29 22:45     48849
+PEER               USERNAME       DOWNLOAD  SUMMARY  LAST MESSAGE      MESSAGES  TITLE
+channel1358715993  example_group  true      true     2026-05-29 22:45     48849  Example group
 ```
 
 If `LAST MESSAGE` for the target chat is **not today**, the local data is stale. Tell the user to download first and stop:
 
 ```bash
-tgcs chats download CHAT_NAME --days N # N = days back to cover the question
+tgcs chats download CHAT --days N # N = days back to cover the question
 ```
 
-**2. If fresh, grep the chat's data** (see "Searching History" below).
-
-## Searching History
-
-History files are one JSON object per line. Use `grep` + `jq`.
-`raw_chat_history.jsonl` has all messages in both layouts.
+**2. If fresh, read the data:**
 
 ```bash
-DATA=~/.local/share/tgcs # adjust to actual data_dir
-
-# Keyword search in one chat
-grep -i "keyword" $DATA/example_group/history/raw_chat_history.jsonl | jq .
-
-# Keyword search across all chats
-grep -i "keyword" $DATA/*/history/raw_chat_history.jsonl
-
-# All messages from a user in one chat
-jq 'select(.from_username == "username")' $DATA/example_group/history/raw_chat_history.jsonl
-
-# Count messages per date (daily layout)
-wc -l $DATA/example_group/history/*/history.jsonl
-
-# Find a specific message by ID
-jq 'select(.id == 629942)' $DATA/example_group/history/raw_chat_history.jsonl
+tgcs messages --chat CHAT --grep "keyword" --format md # keyword search
+tgcs messages --chat CHAT --days 1 --format md # what happened today
+tgcs messages --chat CHAT --days 7 | jq -r 'select(.from_username == "username") | .text'
+tgcs threads ls --chat CHAT --days 7 --sort count # most active threads
 ```
+
+Count messages per day: `tgcs messages --chat CHAT --days 30 | jq -r '.date[:10]' | sort | uniq -c`.
 
 ---
 

@@ -1,13 +1,13 @@
 # tgcs (telegram chats summary)
 
-CLI to download the history of Telegram groups and private chats to local files.
+CLI to download the history of Telegram groups and private chats to a local SQLite database.
 Use it as a data source for an AI agent, or to get a daily digest.
 
 ## Features
 
 - Incremental download of messages and reactions
 - Messages grouped into threads by reply chains
-- Plain JSONL files, easy for agents and `jq`
+- One SQLite file, read with CLI commands or exported as JSONL and Markdown
 - QR-code login, no phone number required
 - Optional LLM summaries, sent to you by a Telegram bot
 
@@ -35,10 +35,29 @@ tgcs auth login                      # scan the QR code
 # in Telegram, put the chats into the folder "tgcs"
 tgcs chats update                    # find chats in the folder
 tgcs chats download --all --days 30  # download the last 30 days
-tgcs threads ls --chat CHAT_NAME     # show threads
+tgcs chats ls                        # show chats and their peer keys
+tgcs threads ls --chat CHAT          # show threads
 ```
 
-Data is in `~/.local/share/tgcs`. Add `--help` to any command.
+`CHAT` is a peer key (`channel123`, `chat123`, `user123`), `@username` or the exact title.
+Data is in `~/.local/share/tgcs/tgcs.db`. Add `--help` to any command.
+
+## Read the data
+
+```bash
+tgcs messages --chat CHAT --days 3 --format md    # messages of the last 3 days
+tgcs messages --chat CHAT --grep python           # search all days
+tgcs summaries --chat CHAT --days 7               # saved summaries
+tgcs export --out ~/tgcs-export --chat CHAT       # JSONL and Markdown files
+tgcs backup ~/tgcs-backup.db                      # copy of the database
+```
+
+Export goes in one direction: tgcs does not read the exported files.
+Do not keep the data dir on a network file system: SQLite is not safe there.
+
+## Upgrade from 0.0.x
+
+Version 0.1.0 keeps the data in SQLite, not in chat folders. Run `tgcs migrate` once. It copies all chats into `tgcs.db` and does not change the old folders. Remove them when you are sure. `additional_requirements.md` moves to `~/.config/tgcs/chats/{peer}.md`. The `layout` setting, `chats layout` and `threads dump` are removed: use `tgcs export`.
 
 ## Usage ideas
 
@@ -68,6 +87,8 @@ Then set the `[llm]` and `[telegram_bot]` sections in the config and run:
 ```bash
 tgcs summarize --all --tg --days 7
 ```
+
+Extra rules for the LLM go to `~/.config/tgcs/chats/{peer}.md`. To leave a chat out of `tgcs summarize --all`, run `tgcs chats set CHAT --no-summary`. `tgcs summarize --chat CHAT` still processes it.
 
 Any OpenAI-compatible API works. The Groq free tier is enough for daily summaries.
 
