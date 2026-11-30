@@ -26,6 +26,7 @@ def _chats(store, chat_factory, message_factory):
         ["summarize", "--chat", "missing"],
         ["notification", "--chat", "missing"],
         ["threads", "ls", "--chat", "missing"],
+        ["messages", "--chat", "missing"],
         ["chats", "download", "missing"],
     ],
 )
@@ -83,6 +84,42 @@ def test_chats_set_turns_off_summarization(store, cli):
     assert not store.chat("channel1").summarization_enabled
 
 
+def test_messages_default_to_the_newest_day(cli):
+    # when
+    result = cli(["messages", "--chat", "alpha"])
+
+    # then
+    assert [json.loads(line)["id"] for line in result.output.splitlines()] == [3, 4]
+
+
+def test_messages_grep_searches_all_days_as_markdown(cli):
+    # when
+    result = cli(
+        ["messages", "--chat", "channel1", "--grep", "python", "--format", "md"],
+    )
+
+    # then
+    assert result.output == "- [1] 2025-01-01 10:00 someone: Hello Python\n"
+
+
+def test_summaries_default_to_the_newest_one(cli):
+    # when
+    result = cli(["summaries", "--chat", "alpha"])
+
+    # then
+    assert result.output == "second\n"
+
+
+def test_summaries_of_a_range(cli):
+    # when
+    result = cli(
+        ["summaries", "--chat", "alpha", "--from", "2025-01-01", "--to", "2025-01-02"],
+    )
+
+    # then
+    assert result.output == "first\n\nsecond\n"
+
+
 @pytest.mark.parametrize("value", ["01.01.2025", "20250101"])
 def test_a_bad_date_is_an_error(cli, value):
     # when
@@ -138,3 +175,11 @@ def test_threads_show_follows_replies_into_later_days(cli):
         "[2] someone: reply",
         "[3] someone: later",
     ]
+
+
+def test_schema_prints_the_tables(cli):
+    # when
+    result = cli(["schema"])
+
+    # then
+    assert "CREATE TABLE messages" in result.output
