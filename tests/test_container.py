@@ -9,6 +9,7 @@ from tgcs.container import (
     create_bot_client,
     create_llm_client,
     create_user_client,
+    open_store,
 )
 from tgcs.paths import FilePathManager
 
@@ -179,3 +180,15 @@ def test_path_manager_creates_private_data_directory(tmp_path):
     FilePathManager(str(data_dir))
 
     assert stat.S_IMODE(data_dir.stat().st_mode) == 0o700
+
+
+def test_a_new_data_dir_gets_a_database(tmp_path):
+    # given
+    path_manager = FilePathManager(str(tmp_path / "data"))
+
+    # when
+    with open_store(path_manager) as store:
+        store.chats()
+
+    # then
+    assert (tmp_path / "data" / "tgcs.db").exists()

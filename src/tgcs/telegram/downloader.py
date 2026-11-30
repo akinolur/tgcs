@@ -1,40 +1,26 @@
-import json
 import logging
 import os
 from datetime import timedelta
-from enum import StrEnum
-from itertools import count
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, assert_never
 
 from telethon import functions
 from telethon.tl import types
 
 from tgcs.dates import today
-from tgcs.history_files import (
-    raw_history_bounds,
-    repair_raw_history_tail,
-    split_raw_history,
-    update_raw_history,
-)
-from tgcs.layouts import Layout
-
-# from telethon.errors import ChatsIdInvalidError
+from tgcs.store import Chat, ChatInfo, PeerKind, message_day, peer_kind
 
 if TYPE_CHECKING:
     from telethon.sync import TelegramClient
     from telethon.tl.custom.message import Message
 
     from tgcs.paths import FilePathManager
+    from tgcs.store import Store
 
 logger = logging.getLogger(__name__)
 
 
 class FolderNotFoundError(Exception):
     """The configured telegram folder does not exist."""
-
-
-class DuplicateChatFolderError(Exception):
-    pass
 
 
 def _extract_reactions(message: "Message") -> dict[str, int]:
@@ -68,37 +54,15 @@ def _format_from_id(message: "Message") -> str | None:
     return f"channel{message.sender_id}"
 
 
-_FOLDER_NAME_TABLE = str.maketrans(dict.fromkeys('/\\:*?"<>|', "_"))
-
-
-class PeerKind(StrEnum):
-    USER = "user"
-    CHAT = "chat"
-    CHANNEL = "channel"
-
-
-_KIND_BY_TYPE = {
-    "User": PeerKind.USER,
-    "UserEmpty": PeerKind.USER,
-    "Chat": PeerKind.CHAT,
-    "ChatEmpty": PeerKind.CHAT,
-    "ChatForbidden": PeerKind.CHAT,
-    "Channel": PeerKind.CHANNEL,
-    "ChannelForbidden": PeerKind.CHANNEL,
-    "Community": PeerKind.CHANNEL,
-    "CommunityForbidden": PeerKind.CHANNEL,
-}
-
-
-def peer_kind(type_name: str | None, access_hash: int | None) -> PeerKind:
-    guessed = PeerKind.CHANNEL if access_hash else PeerKind.CHAT
-    return _KIND_BY_TYPE.get(type_name, guessed)
-
-
-def _is_same_peer(metadata: dict, entity) -> bool:
-    return metadata.get("id") == entity.id and peer_kind(
-        metadata.get("type"), metadata.get("access_hash")
-    ) == peer_kind(type(entity).__name__, getattr(entity, "access_hash", None))
+def input_peer(chat: Chat):
+    if chat.kind is PeerKind.USER:
+        return types.InputPeerUser(chat.tg_id, chat.access_hash or 0)
+    elif chat.kind is PeerKind.CHAT:
+        return types.InputPeerChat(chat.tg_id)
+    elif chat.kind is PeerKind.CHANNEL:
+        return types.InputPeerChannel(chat.tg_id, chat.access_hash or 0)
+    else:
+        assert_never(chat.kind)
 
 
 def _local_reply_id(message: "Message") -> int | None:
@@ -120,12 +84,14 @@ class TelegramChatHistoryDownloader:
     def __init__(
         self,
         client: "TelegramClient",
+        store: "Store",
         path_manager: "FilePathManager",
         download_limit=1000,
     ):
         self._client = client
+        self._store = store
+        self._path_manager = path_manager
         self._download_limit = download_limit
-        self.path_manager = path_manager
 
     def _prepare_message(self, message):
         # field names follow the telegram desktop export format
@@ -169,176 +135,86 @@ class TelegramChatHistoryDownloader:
         # types.User has no .title
         return f"{entity.first_name} {entity.last_name or ''}".strip()
 
-    def _get_group_name(self, entity):
-        group_name = getattr(entity, "username", None)
-        if not group_name:
-            title = self._display_title(entity)
-            group_name = str(title).lower().strip().replace(" ", "_")
-            # titles are free text: keep the name a single path segment
-            group_name = group_name.translate(_FOLDER_NAME_TABLE)
-            if group_name.strip(".") == "":
-                group_name = f"chat_{entity.id}"
-        return group_name
-
     def _get_entity(self, peer):
         entity = self._client.get_entity(peer)
         if getattr(entity, "access_hash", 0) is None:
             entity.access_hash = getattr(peer, "access_hash", None)
         return entity
 
-    def _known_group_name(self, entity) -> str | None:
-        known = sorted(
-            group_name
-            for group_name, _, _ in self.path_manager.all_groups_list()
-            if _is_same_peer(self.path_manager.read_metadata(group_name) or {}, entity)
+    def _chat_info(self, entity) -> ChatInfo:
+        access_hash = getattr(entity, "access_hash", None)
+        return ChatInfo(
+            kind=peer_kind(type(entity).__name__),
+            tg_id=entity.id,
+            access_hash=access_hash,
+            title=self._display_title(entity),
+            username=getattr(entity, "username", None),
+            link_prefix=self.get_message_link_prefix(entity),
         )
-        if len(known) > 1:
-            folders = ", ".join(repr(group_name) for group_name in known)
-            raise DuplicateChatFolderError(
-                f"Chat {self._display_title(entity)!r} has more than one folder: "
-                f"{folders}."
-            )
-        return known[0] if known else None
-
-    def _resolve_group_name(self, entity) -> str:
-        known = self._known_group_name(entity)
-        if known is not None:
-            return known
-        name = self._get_group_name(entity)
-        if self.path_manager.is_group_name_free(name):
-            return name
-        name_with_id = f"{name}_{entity.id}"
-        if self.path_manager.is_group_name_free(name_with_id):
-            return name_with_id
-        for n in count(2):
-            candidate = f"{name_with_id}_{n}"
-            if self.path_manager.is_group_name_free(candidate):
-                return candidate
 
     def download_chat_history(
-        self, group_name, chat_peer, previous_days=0, start_from_yesterday=True
-    ):
-        client = self._client
-        entity = self._get_entity(chat_peer)
-        with self.path_manager.lock_metadata():
-            self._save_chat_metadata(group_name, entity, enable_downloading=False)
+        self, chat: Chat, previous_days=0, start_from_yesterday=True
+    ) -> int:
+        started_on = today()
+        entity = self._get_entity(input_peer(chat))
+        info = self._chat_info(entity)
+        self._store.save_chat(info, enable_downloading=False)
+        peer = info.peer
 
-        messages = []
-        # utc: telegram timestamps and the date-named folders are both utc
-        offset_date = today() - timedelta(days=previous_days)
+        offset_date = started_on - timedelta(days=previous_days)
         if start_from_yesterday:
             offset_date = offset_date - timedelta(days=1)
-        repair_raw_history_tail(self.path_manager, group_name)
-        _, first_message_date, last_message_id, _ = raw_history_bounds(
-            self.path_manager, group_name
-        )
+        first_date, last_message_id = self._store.first_date_and_last_id(peer)
         iter_messages_params = {
             "entity": entity,
             "limit": self._download_limit,
             "offset_date": offset_date,
             "reverse": True,
         }
-        ignore_min_id = first_message_date and first_message_date.date() > offset_date
+        ignore_min_id = first_date and message_day(first_date) > offset_date.isoformat()
         if last_message_id and not ignore_min_id:
             iter_messages_params["min_id"] = last_message_id
-        # print(f"{iter_messages_params=}")
 
+        messages = []
         while True:
-            fetched_messages = list(client.iter_messages(**iter_messages_params))
+            fetched_messages = list(self._client.iter_messages(**iter_messages_params))
             if not fetched_messages:
-                # if no more messages are returned, break the loop
                 break
-
-            for message in fetched_messages:
-                message_data = self._prepare_message(message)
-                messages.append(message_data)
+            messages.extend(self._prepare_message(m) for m in fetched_messages)
             logger.debug(f"accumulated messages: {len(messages)}")
             iter_messages_params["offset_id"] = fetched_messages[-1].id
-            # if we fetched fewer messages than the limit, we are done
             if len(fetched_messages) < self._download_limit:
                 break
 
-        # save chat history to a file
-        self.path_manager.create_folders_if_not_exists(group_name)
-        new_messages_count = update_raw_history(self.path_manager, messages, group_name)
-        logger.debug(f"new messages: {new_messages_count}")
-        # the single layout keeps the whole chat in the raw file and never splits it
-        if self.path_manager.layout(group_name) is not Layout.SINGLE:
-            split_raw_history(self.path_manager, group_name, date_from=offset_date)
-        return new_messages_count
+        return self._store.save_messages(peer, messages)
 
-    # metadata
-    def download_chat_metadata(self, folder_name: str):
+    def download_chat_metadata(self, folder_name: str) -> dict[str, bool]:
         chat_peers = self.get_chat_peers_from_folder(folder_name)
-        entities = [self._get_entity(chat_peer) for chat_peer in chat_peers]
-        for entity in entities:
-            self._known_group_name(entity)
-        group_names = {}
-        for entity in entities:
-            with self.path_manager.lock_metadata():
-                group_name = self._resolve_group_name(entity)
-                is_new = self._save_chat_metadata(
-                    group_name, entity, enable_downloading=True
-                )
-            _ = self._save_additional_requirements(group_name, "")
-            group_names[group_name] = is_new
-        if not group_names:
-            # an empty folder is almost always a mistake; refuse to disable
-            # every known chat because of it
+        infos = [self._chat_info(self._get_entity(peer)) for peer in chat_peers]
+        if not infos:
             logger.warning(
                 f"Telegram folder {folder_name!r} is empty, "
                 "leaving downloading flags untouched."
             )
-            return group_names
-        for existing_name, _, _ in self.path_manager.all_groups_list():
-            if existing_name not in group_names:
-                self.path_manager.set_downloading_enabled(existing_name, False)
-        return group_names
+            return {}
+        saved = {}
+        with self._store.transaction():
+            for info in infos:
+                saved[info.peer] = self._store.save_chat(info, enable_downloading=True)
+            for chat in self._store.chats():
+                if chat.peer not in saved:
+                    self._store.set_downloading_enabled(chat.peer, False)
+        for peer in saved:
+            self._create_additional_requirements(peer)
+        return saved
 
-    def _save_chat_metadata(self, group_name, entity, *, enable_downloading: bool):
-        self.path_manager.create_folders_if_not_exists(group_name)
-        filename = self.path_manager.group_metadata_path(group_name)
-        link_prefix = self.get_message_link_prefix(entity)
-        is_new = True
-        existing = {}
-        if os.path.exists(filename):
-            is_new = False
-            with open(filename, encoding="utf-8") as f:
-                existing = json.load(f)
-        downloading_enabled = enable_downloading or existing.get(
-            "downloading_enabled", existing.get("enabled", True)
-        )
-        access_hash = getattr(entity, "access_hash", 0)
-        if access_hash is None and _is_same_peer(existing, entity):
-            access_hash = existing.get("access_hash")
-        # only downloading_enabled is derived from telegram folder membership,
-        # every other key (summarization_enabled included) is kept as is
-        legacy_enabled = existing.pop("enabled", None)
-        if legacy_enabled is not None:
-            existing.setdefault("summarization_enabled", legacy_enabled)
-        self.path_manager.write_metadata(
-            group_name,
-            {
-                **existing,
-                "id": entity.id,
-                "access_hash": access_hash,
-                "title": self._display_title(entity),
-                "username": getattr(entity, "username", None),
-                "link_prefix": link_prefix,
-                "type": type(entity).__name__,
-                "downloading_enabled": downloading_enabled,
-            },
-        )
-        return is_new
-
-    def _save_additional_requirements(self, group_name, additional_requirements):
-        self.path_manager.create_folders_if_not_exists(group_name)
-        filename = self.path_manager.additional_requirements_path(group_name)
-        if os.path.exists(filename):
+    def _create_additional_requirements(self, peer: str) -> None:
+        path = self._path_manager.additional_requirements_path(peer)
+        if os.path.exists(path):
             return
-        with open(filename, "w", encoding="utf-8") as f:
-            f.write(additional_requirements)
-        return
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        with open(path, "w", encoding="utf-8"):
+            pass
 
     # WORK WITH FOLDER
     def get_chat_peers_from_folder(self, folder_name: str):

@@ -1,11 +1,10 @@
-import json
+from collections.abc import Iterable
 
 from tgcs.models import Thread
 
 
-def build_threads(history_raw: str) -> list[Thread]:
-    # create threads from raw daily tg history (jsonl) by walking reply chains
-    history = [json.loads(line) for line in history_raw.splitlines() if line.strip()]
+def build_threads(history: Iterable[dict]) -> list[Thread]:
+    # create threads from tg messages by walking reply chains
     messages = sorted(history, key=lambda m: m["date"])
     messages_map = {m["id"]: m for m in messages}
     threads = {}

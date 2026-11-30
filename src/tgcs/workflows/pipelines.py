@@ -12,7 +12,6 @@ if TYPE_CHECKING:
     from openai import OpenAI
 
     from tgcs.paths import FilePathManager
-    from tgcs.telegram.notifier import Notificator
 
 
 def thread_workflow(
@@ -32,38 +31,6 @@ def thread_workflow(
             RepairJsonStep(),
             PostProcessStep(
                 template_path=template_path,
-                path_manager=path_manager,
-            ),
-        ]
-    )
-
-
-def thread_workflow_tg_notify(
-    path_manager: "FilePathManager",
-    model: str | None,
-    llm_client: "OpenAI",
-    template_path: "Path | None",
-    notificator: "Notificator",
-    users: list[str],
-) -> WorkflowExecutor:
-    from tgcs.workflows.steps.tg_notification import TgNotificationStep
-
-    return WorkflowExecutor(
-        steps=[
-            PrepareThreadsStep(),
-            GenerateThreadsNameStep(
-                path_manager,
-                model=model,
-                client=llm_client,
-            ),
-            RepairJsonStep(),
-            PostProcessStep(
-                template_path=template_path,
-                path_manager=path_manager,
-            ),
-            TgNotificationStep(
-                notificator,
-                users=users,
             ),
         ]
     )

@@ -10,7 +10,7 @@ from tgcs.telegram.downloader import TelegramChatHistoryDownloader
 
 def _prepare(tmp_path, peer_id, **kwargs):
     path_manager = FilePathManager(base_path=str(tmp_path / "data"))
-    downloader = TelegramChatHistoryDownloader(None, path_manager)
+    downloader = TelegramChatHistoryDownloader(None, None, path_manager)
     message = Message(
         id=10,
         peer_id=peer_id,
