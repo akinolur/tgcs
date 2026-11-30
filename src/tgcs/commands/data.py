@@ -1,10 +1,13 @@
+import json
 import os
+from enum import StrEnum
 from pathlib import Path
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Optional, assert_never
 
 import typer
 
 from tgcs.commands._common import day_range, resolve_chat
+from tgcs.commands.threads import select_days
 
 if TYPE_CHECKING:
     from tgcs.container import Container
@@ -12,6 +15,82 @@ if TYPE_CHECKING:
 app = typer.Typer()
 
 CHAT_HELP = "peer key, @username or title"
+
+
+class MessageFormat(StrEnum):
+    JSONL = "jsonl"
+    MD = "md"
+
+
+def _md_line(msg: dict) -> str:
+    sender = msg.get("from_username") or msg.get("from_id") or "unknown"
+    when = msg["date"][:16].replace("T", " ")
+    text = (msg.get("text") or "").replace("\n", "\n  ")
+    return f"- [{msg['id']}] {when} {sender}: {text}"
+
+
+@app.command(name="messages")
+def messages(
+    ctx: typer.Context,
+    chat_ref: str = typer.Option(..., "--chat", "-g", help=CHAT_HELP),
+    date_str: Optional[str] = typer.Option(None, "--date", help="YYYY-MM-DD"),
+    from_date: Optional[str] = typer.Option(None, "--from", help="YYYY-MM-DD"),
+    to_date: Optional[str] = typer.Option(None, "--to", help="YYYY-MM-DD"),
+    days: Optional[int] = typer.Option(None, "--days", min=1, help="last N days"),
+    grep: Optional[str] = typer.Option(
+        None, "--grep", help="only messages that contain this text"
+    ),
+    output_format: MessageFormat = typer.Option(
+        MessageFormat.JSONL, "--format", help="output format"
+    ),
+):
+    """Print messages of a chat. Default: the newest day, or all days with --grep."""
+    container: "Container" = ctx.obj
+    store = container.store
+    chat = resolve_chat(store, chat_ref)
+    selection = day_range(date_str, from_date, to_date, days)
+    if selection is None and grep is None:
+        newest = select_days(store, chat, None, None, None, None)[0]
+        selection = (newest, newest)
+    first, last = selection or (None, None)
+    for msg in store.messages(chat.peer, first, last, grep):
+        if output_format is MessageFormat.JSONL:
+            print(json.dumps(msg, ensure_ascii=False))
+        elif output_format is MessageFormat.MD:
+            print(_md_line(msg))
+        else:
+            assert_never(output_format)
+
+
+@app.command(name="summaries")
+def summaries(
+    ctx: typer.Context,
+    chat_ref: str = typer.Option(..., "--chat", "-g", help=CHAT_HELP),
+    date_str: Optional[str] = typer.Option(None, "--date", help="YYYY-MM-DD"),
+    from_date: Optional[str] = typer.Option(None, "--from", help="YYYY-MM-DD"),
+    to_date: Optional[str] = typer.Option(None, "--to", help="YYYY-MM-DD"),
+    days: Optional[int] = typer.Option(None, "--days", min=1, help="last N days"),
+):
+    """Print saved summaries of a chat. Default: the newest one."""
+    container: "Container" = ctx.obj
+    store = container.store
+    chat = resolve_chat(store, chat_ref)
+    selection = day_range(date_str, from_date, to_date, days)
+    first, last = selection or (None, None)
+    found = store.summaries(chat.peer, first, last)
+    if selection is None:
+        found = found[-1:]
+    if not found:
+        typer.echo("No summaries found.")
+        raise typer.Exit(code=1)
+    print("\n\n".join(summary.rstrip("\n") for _, summary in found))
+
+
+@app.command(name="schema")
+def schema(ctx: typer.Context):
+    """Print the SQL schema of the database."""
+    container: "Container" = ctx.obj
+    print(container.store.schema(), end="")
 
 
 @app.command(name="export")
