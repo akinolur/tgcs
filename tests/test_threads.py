@@ -1,11 +1,8 @@
-import json
-
 from tgcs.threads import build_threads
 
 
 def _raw(*messages):
-    # build the JSONL string that build_threads expects
-    return "\n".join(json.dumps(m) for m in messages)
+    return list(messages)
 
 
 def _msg(message_id, reply_to_message_id, seconds):

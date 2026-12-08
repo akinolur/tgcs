@@ -16,62 +16,46 @@ Project features can be divided into 2 groups:
 - summarization
 These groups must be strictly divided and almost independent. User must be able to install core dependencies without summarization dependencies and use core cli commands.
 
-**File Management**: `FilePathManager` handles all file paths and directory structure.
+**Storage**: all chat data is in one SQLite file, `{data_dir}/tgcs.db`. `tgcs/store.py`
+has the schema and every query (`Store`). `FilePathManager` (`paths.py`) gives the paths
+of the database, sessions, prompts and per-chat config files. Do not add chat data files.
 
-Each chat picks one of two history layouts (`Layout` in `layouts.py`), from its own
-`metadata.json` `layout` key or, when absent, `[settings] layout` in the config.
-
-`daily` (the default) splits the raw history into one folder per date:
 ```
 {data_dir}/
+  tgcs.db        # chats, messages, day_summaries
   user.session
   bot.session
-  .metadata.lock
-  {group_name}/
-    metadata.json
-    additional_requirements.md
-    history/
-      raw_chat_history.jsonl
-      {date}/
-        history.jsonl
-        summary.md
-        thread_names_raw.txt
-        processing.lock
-        notified
-    threads/
-      {date}-{root_id}.jsonl
+~/.config/tgcs/
+  chats/{peer}.md  # per-chat LLM rules, user-owned
 ```
 
-`single` is for low-traffic chats, where per-day folders would each hold a message or two.
-The download is never split: the whole chat stays in `raw_chat_history.jsonl`, and
-`threads/` files are keyed `all-{root_id}.jsonl`. Summarization is a daily-layout feature:
-`summarize` and `notification` skip a `single` chat outright, so date folders left over
-from a previous `daily` life are never processed again. Switching back to `daily` rebuilds
-every date folder from the raw file (`chats layout ... daily`), not just the last download
-window.
-```
-{data_dir}/
-  {group_name}/
-    metadata.json
-    history/
-      raw_chat_history.jsonl
-    threads/
-      all-{root_id}.jsonl
-```
-
-`metadata.json` holds two independent flags, both default `true`:
-- `downloading_enabled`. managed by `chats update` from Telegram folder membership
-- `summarization_enabled`. user-owned, never changed by `chats update`
+- A chat key is the peer: `user123`, `chat123` or `channel123`. Titles are not unique.
+  `--chat` takes the peer, `@username` or the exact title (`resolve_chat` in `commands/_common.py`).
+- `messages` key is (`peer`, `id`). A download upserts in one transaction, so edits and
+  late messages are kept and a crash writes nothing.
+- `messages.date` is UTC ISO; the day is `substr(date, 1, 10)` (indexed).
+- A day is complete when the chat has a message on a later day. Only complete days are
+  summarized. A day with a summary is never summarized again.
+- `day_summaries` (summary, `notified_at`) is created by the first `save_summary`, so a
+  database without summarize has only `chats` and `messages`.
+- Schema changes: append a step to `SCHEMA_STEPS`. `PRAGMA user_version` counts the steps.
+  Never edit a released step.
+- Flags, both default true: `downloading_enabled` (set by `chats update` from Telegram folder
+  membership) and `summarization_enabled` (user-owned, set only by `chats set`).
+- `tgcs migrate` (`migrate.py`) copies 0.0.x chat folders into the database and never
+  changes them. It is for one or two users and one run: it stops on the first error.
+  `tgcs export` writes files that tgcs never reads back.
 
 ## Workflow System
 
 **Summarization workflow parts:**
-Workflow Execution: A configurable pipeline (`workflows/`) processes each date:
+Workflow Execution: A configurable pipeline (`workflows/`) processes the messages of each day:
    - `PrepareThreadsStep`: Organizes messages into threads based on reply chains
    - `GenerateThreadsNameStep`: Uses an LLM to generate descriptive names for each thread
    - `RepairJsonStep`: Ensures JSON output from the LLM is valid
    - `PostProcessStep`: Formats the final summary using a Mustache template (`~/.config/tgcs/summary.mustache`)
-   - `TgNotificationStep` (optional): Sends notifications via Telegram
+
+With `--tg`, `summarize` sends the saved summaries after the workflow (`Notificator.notify`).
 
 Each step in `workflows/` implements the `Step` interface with a `process` method that transforms the data. When modifying the project, consider whether your changes fit into an existing workflow step or if a new step is needed.
 

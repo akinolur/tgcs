@@ -33,7 +33,7 @@ class PrepareThreadsStep(Step):
     def process(self, data: Any, context: Any) -> Any:
         logger.debug("PrepareThreadsStep")
         self._context = context
-        # data: raw daily tg history json string
+        # data: messages of one day
         threads = build_threads(data)
         chosen_threads = self._choose_threads(threads)
         for i, thread in enumerate(chosen_threads):
@@ -42,8 +42,6 @@ class PrepareThreadsStep(Step):
         self._context["threads"] = chosen_threads
         data = self._prepare_threads(chosen_threads)
         return data
-        # data_json = json.dumps(data, ensure_ascii=False, indent=4)
-        # return data_json
 
     def get_context(self):
         return self._context

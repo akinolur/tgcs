@@ -9,8 +9,8 @@ from tgcs.app_config import (
     default_config_path,
     write_default_config,
 )
-from tgcs.commands import auth, chats, summarize, threads
-from tgcs.commands._common import require_known_chat
+from tgcs.commands import auth, chats, data, summarize, threads
+from tgcs.commands._common import resolve_chat
 from tgcs.container import Container
 from tgcs.logging_setup import setup_logging
 
@@ -26,15 +26,13 @@ def _version_callback(value: bool) -> None:
         raise typer.Exit()
 
 
-def _get_groups(container: Container):
-    return container.path_manager.summarize_groups_list()
-
-
 @root.command()
 def notification(
     ctx: typer.Context,
-    name: str = typer.Option(None, "--chat", "-g", help="chat name"),
-    all: bool = typer.Option(False, "--all", "-a", help="Notify for all groups."),
+    chat_ref: str = typer.Option(
+        None, "--chat", "-g", help="peer key, @username or title"
+    ),
+    all: bool = typer.Option(False, "--all", "-a", help="Notify for all chats."),
     days: int | None = typer.Option(
         None,
         "--days",
@@ -45,29 +43,27 @@ def notification(
 ):
     """Send saved summaries as Telegram notifications."""
     container: Container = ctx.obj
-    if all and name:
+    if all and chat_ref:
         typer.echo("You can't specify both --all and --chat.")
         raise typer.Exit(code=1)
-    if not all and not name:
+    if not all and not chat_ref:
         typer.echo("You must specify either --chat or --all.")
         raise typer.Exit(code=1)
-    if name:
-        require_known_chat(container.path_manager, name)
+    store = container.store
+    if all:
+        chats = [chat for chat in store.chats() if chat.summarization_enabled]
+    else:
+        chats = [resolve_chat(store, chat_ref)]
     if not container.cfg.tg_users:
         typer.echo(f"telegram_bot.tg_users is not set. Edit {container.config_path}.")
         raise typer.Exit(code=1)
 
-    if all:
-        group_names = _get_groups(container)
-    else:
-        group_names = [name]
-
     from tgcs.telegram.notifier import Notificator
 
-    notificator = Notificator(container.bot_client, container.path_manager)
+    notificator = Notificator(container.bot_client, store)
     sent = 0
-    for group_name in group_names:
-        sent += notificator.notify(group_name, container.cfg.tg_users, last_days=days)
+    for chat in chats:
+        sent += notificator.notify(chat, container.cfg.tg_users, last_days=days)
     if not sent:
         typer.echo("No new summaries to notify about.")
 
@@ -162,6 +158,7 @@ def create_app(make_container=Container) -> typer.Typer:
         ctx.call_on_close(ctx.obj.close)
 
     app.add_typer(root)
+    app.add_typer(data.app)
     return app
 
 
