@@ -11,12 +11,6 @@ Use it as a data source for an AI agent, or to get a daily digest.
 - QR-code login, no phone number required
 - Optional LLM summaries, sent to you by a Telegram bot
 
-## Security note
-
-tgcs uses a Telegram user session. The session gives full access to your account until you revoke it. Keep `~/.local/share/tgcs/*.session` private. To uninstall, delete the session files and revoke the session in Telegram > Settings > Devices.
-
-Telegram can limit requests ([`FLOOD_WAIT`](https://core.telegram.org/api/errors#420-flood)) and can [ban](https://core.telegram.org/api/obtaining_api_id#using-the-api-id) accounts that abuse the API. Obey the [API Terms of Service](https://core.telegram.org/api/terms).
-
 ## Install
 
 ```bash
@@ -54,10 +48,6 @@ tgcs backup ~/tgcs-backup.db                      # copy of the database
 
 Export goes in one direction: tgcs does not read the exported files.
 Do not keep the data dir on a network file system: SQLite is not safe there.
-
-## Upgrade from 0.0.x
-
-Version 0.1.0 keeps the data in SQLite, not in chat folders. Run `tgcs migrate` once. It copies all chats into `tgcs.db` and does not change the old folders. Remove them when you are sure. `additional_requirements.md` moves to `~/.config/tgcs/chats/{peer}.md`. The `layout` setting, `chats layout` and `threads dump` are removed: use `tgcs export`.
 
 ## Usage ideas
 
@@ -97,3 +87,9 @@ Daily cron example:
 ```
 0 9 * * * (tgcs chats update && tgcs chats download --all --days 7 && tgcs summarize --all --tg --days 7) 2>&1 | logger -t tgcs
 ```
+
+## Security note
+
+tgcs uses a Telegram user session. The session gives full access to your account until you revoke it. Keep `~/.local/share/tgcs/*.session` private. To uninstall, delete the session files and revoke the session in Telegram > Settings > Devices.
+
+Telegram can limit requests ([`FLOOD_WAIT`](https://core.telegram.org/api/errors#420-flood)) and can [ban](https://core.telegram.org/api/obtaining_api_id#using-the-api-id) accounts that abuse the API. Obey the [API Terms of Service](https://core.telegram.org/api/terms).
