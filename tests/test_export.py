@@ -50,3 +50,16 @@ def test_export_without_split_writes_one_file_of_the_range(tmp_path, store, chat
     # then
     assert _ids(tmp_path / "our_chat-channel1" / "history.jsonl") == [3]
     assert not (tmp_path / "our_chat-channel1" / "summaries").exists()
+
+
+def test_a_failed_export_keeps_the_old_file(tmp_path, store, chat):
+    # given
+    export_chat(store, chat, str(tmp_path), split=Split.NONE)
+    store.conn.execute("UPDATE messages SET data = '{' WHERE id = 3")
+
+    # when
+    with pytest.raises(json.JSONDecodeError):
+        export_chat(store, chat, str(tmp_path), split=Split.NONE)
+
+    # then
+    assert _ids(tmp_path / "our_chat-channel1" / "history.jsonl") == [1, 2, 3]

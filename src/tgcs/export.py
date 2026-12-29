@@ -1,6 +1,7 @@
 import json
 import os
 import re
+from collections.abc import Iterable, Iterator
 from enum import StrEnum
 from typing import assert_never
 
@@ -20,14 +21,16 @@ def chat_folder_name(chat: Chat) -> str:
     return f"{slug}-{chat.peer}" if slug and slug != chat.peer else chat.peer
 
 
-def _jsonl(messages) -> str:
-    return "".join(json.dumps(m, ensure_ascii=False) + "\n" for m in messages)
+def _jsonl(messages: Iterable[dict]) -> Iterator[str]:
+    return (json.dumps(m, ensure_ascii=False) + "\n" for m in messages)
 
 
-def _write(path: str, text: str) -> None:
+def _write(path: str, chunks: Iterable[str]) -> None:
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(text)
+    tmp_path = f"{path}.tmp"
+    with open(tmp_path, "w", encoding="utf-8") as f:
+        f.writelines(chunks)
+    os.replace(tmp_path, path)
 
 
 def export_chat(
@@ -56,7 +59,7 @@ def export_chat(
     else:
         assert_never(split)
     for day, summary in store.summaries(chat.peer, day_from, day_to):
-        _write(os.path.join(folder, "summaries", f"{day}.md"), summary)
+        _write(os.path.join(folder, "summaries", f"{day}.md"), [summary])
     if thread_min_msgs is not None:
         for day in days:
             for thread in build_threads(store.messages(chat.peer, day, day)):
