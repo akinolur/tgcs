@@ -16,7 +16,7 @@ description: Use when user asks about the "tgcs" project - installation, setup, 
 
 Daily download with cron:
 ```
-0 9 * * * (tgcs chats update && tgcs chats download --all --days 7) > /tmp/tgcs.log 2>&1
+0 9 * * * (tgcs chats update && tgcs chats download --all --days 7) 2>&1 | logger -t tgcs
 ```
 
 Summaries are optional, see [references/summarization.md](references/summarization.md).

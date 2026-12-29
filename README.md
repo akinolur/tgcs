@@ -95,5 +95,5 @@ Any OpenAI-compatible API works. The Groq free tier is enough for daily summarie
 Daily cron example:
 
 ```
-0 9 * * * (tgcs chats update && tgcs chats download --all --days 7 && tgcs summarize --all --tg --days 7) > /tmp/tgcs.log 2>&1
+0 9 * * * (tgcs chats update && tgcs chats download --all --days 7 && tgcs summarize --all --tg --days 7) 2>&1 | logger -t tgcs
 ```

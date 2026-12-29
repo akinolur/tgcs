@@ -34,7 +34,7 @@ tgcs notification --chat CHAT --days 3
 
 Daily cron with summaries:
 ```
-0 9 * * * (tgcs chats update && tgcs chats download --all --days 7 && tgcs summarize --all --tg --days 7) > /tmp/tgcs.log 2>&1
+0 9 * * * (tgcs chats update && tgcs chats download --all --days 7 && tgcs summarize --all --tg --days 7) 2>&1 | logger -t tgcs
 ```
 
 ## Summary template
