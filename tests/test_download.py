@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
+import pytest
 from telethon.tl import types
 
 from tgcs.commands.chats import _download_chats
@@ -27,9 +28,10 @@ class FakeMessage:
 class FakeClient:
     """Serves a fixed list of messages, honouring `min_id` and `offset_id`."""
 
-    def __init__(self, messages, failing=()):
+    def __init__(self, messages, failing=(), failing_offset=None):
         self.messages = messages
         self.failing = set(failing)
+        self.failing_offset = failing_offset
         self.requests = []
 
     def get_entity(self, peer):
@@ -48,12 +50,15 @@ class FakeClient:
         self.requests.append(kwargs.get("min_id"))
         min_id = kwargs.get("min_id") or 0
         offset_id = kwargs.get("offset_id") or 0
-        return [m for m in self.messages if m.id > min_id and m.id > offset_id]
+        if offset_id and offset_id == self.failing_offset:
+            raise RuntimeError("boom")
+        found = [m for m in self.messages if m.id > min_id and m.id > offset_id]
+        return found[:limit]
 
 
-def _downloader(tmp_path, client, store):
+def _downloader(tmp_path, client, store, limit=1000):
     path_manager = FilePathManager(base_path=str(tmp_path / "data"))
-    return TelegramChatHistoryDownloader(client, store, path_manager)
+    return TelegramChatHistoryDownloader(client, store, path_manager, limit)
 
 
 def test_download_saves_messages_and_the_last_day_waits(tmp_path, store, chat_factory):
@@ -114,6 +119,25 @@ def test_one_failing_chat_does_not_stop_the_others(tmp_path, store, chat_factory
     # then
     assert failed == 1
     assert [store.message_count(c.peer) for c in chats] == [1, 0, 1]
+
+
+def test_pages_of_a_failed_download_are_not_saved(tmp_path, store, chat_factory):
+    # given
+    client = FakeClient([FakeMessage(1), FakeMessage(2)], failing_offset=1)
+    downloader = _downloader(tmp_path, client, store, limit=1)
+    failed_chat = chat_factory(tg_id=5)
+    next_chat = chat_factory(tg_id=6)
+
+    # when
+    with pytest.raises(RuntimeError):
+        downloader.download_chat_history(failed_chat)
+    client.messages = [FakeMessage(8), FakeMessage(9)]
+    count = downloader.download_chat_history(next_chat)
+
+    # then
+    assert count == 2
+    assert store.message_count(failed_chat.peer) == 0
+    assert [m["id"] for m in store.messages(next_chat.peer)] == [8, 9]
 
 
 def test_input_peer_of_each_kind(store, chat_factory):

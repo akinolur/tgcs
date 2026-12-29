@@ -1,5 +1,6 @@
 import logging
 import os
+from collections.abc import Iterator
 from datetime import timedelta
 from typing import TYPE_CHECKING, assert_never
 
@@ -175,18 +176,18 @@ class TelegramChatHistoryDownloader:
         if last_message_id and not ignore_min_id:
             iter_messages_params["min_id"] = last_message_id
 
-        messages = []
-        while True:
-            fetched_messages = list(self._client.iter_messages(**iter_messages_params))
-            if not fetched_messages:
-                break
-            messages.extend(self._prepare_message(m) for m in fetched_messages)
-            logger.debug(f"accumulated messages: {len(messages)}")
-            iter_messages_params["offset_id"] = fetched_messages[-1].id
-            if len(fetched_messages) < self._download_limit:
-                break
+        return self._store.save_pages(peer, self._message_pages(iter_messages_params))
 
-        return self._store.save_messages(peer, messages)
+    def _message_pages(self, params: dict) -> Iterator[list[dict]]:
+        while page := [
+            self._prepare_message(m) for m in self._client.iter_messages(**params)
+        ]:
+            logger.debug(f"fetched messages: {len(page)}")
+            params["offset_id"] = page[-1]["id"]
+            yield page
+            if len(page) < self._download_limit:
+                break
+            del page
 
     def download_chat_metadata(self, folder_name: str) -> dict[str, bool]:
         chat_peers = self.get_chat_peers_from_folder(folder_name)

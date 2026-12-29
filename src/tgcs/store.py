@@ -301,6 +301,16 @@ class Store:
             )
             return self.message_count(peer) - before
 
+    def save_pages(self, peer: str, pages: Iterable[list[dict]]) -> int:
+        self.conn.execute("CREATE TEMP TABLE IF NOT EXISTS pages (data TEXT NOT NULL)")
+        self.conn.execute("DELETE FROM pages")
+        for page in pages:
+            data = json.dumps(page, ensure_ascii=False)
+            self.conn.execute("INSERT INTO pages VALUES (?)", (data,))
+            del page, data
+        rows = self.conn.execute("SELECT data FROM pages ORDER BY rowid")
+        return self.save_messages(peer, (m for row in rows for m in json.loads(row[0])))
+
     def message_count(self, peer: str) -> int:
         row = self.conn.execute("SELECT count(*) FROM messages WHERE peer = ?", (peer,))
         return row.fetchone()[0]
