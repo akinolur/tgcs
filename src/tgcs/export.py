@@ -3,6 +3,7 @@ import os
 import re
 from collections.abc import Iterable, Iterator
 from enum import StrEnum
+from tempfile import NamedTemporaryFile
 from typing import assert_never
 
 from tgcs.store import Chat, Store
@@ -26,11 +27,16 @@ def _jsonl(messages: Iterable[dict]) -> Iterator[str]:
 
 
 def _write(path: str, chunks: Iterable[str]) -> None:
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp_path = f"{path}.tmp"
-    with open(tmp_path, "w", encoding="utf-8") as f:
-        f.writelines(chunks)
-    os.replace(tmp_path, path)
+    folder = os.path.dirname(path)
+    os.makedirs(folder, exist_ok=True)
+    with NamedTemporaryFile("w", encoding="utf-8", dir=folder, delete=False) as f:
+        try:
+            f.writelines(chunks)
+            f.close()
+            os.replace(f.name, path)
+        except BaseException:
+            os.unlink(f.name)
+            raise
 
 
 def export_chat(

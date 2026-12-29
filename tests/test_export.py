@@ -62,4 +62,7 @@ def test_a_failed_export_keeps_the_old_file(tmp_path, store, chat):
         export_chat(store, chat, str(tmp_path), split=Split.NONE)
 
     # then
-    assert _ids(tmp_path / "our_chat-channel1" / "history.jsonl") == [1, 2, 3]
+    history = tmp_path / "our_chat-channel1" / "history.jsonl"
+    assert _ids(history) == [1, 2, 3]
+    assert history.stat().st_mode & 0o777 == 0o600
+    assert [p for p in history.parent.iterdir() if p.is_file()] == [history]
